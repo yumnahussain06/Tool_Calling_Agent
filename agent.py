@@ -48,6 +48,13 @@ def run_agent(prompt: str, chat_history: list = None, status_callback=None) -> s
             )
         except Exception as e:
             print(f"[DEBUG] generate_content failed on turn {turn_count}: {repr(e)}")
+            error_str = str(e)
+            if "RESOURCE_EXHAUSTED" in error_str or "429" in error_str:
+                return (
+                    "I've hit the daily free-tier quota for the Gemini API "
+                    "(20 requests/day per model). Please try again later, "
+                    "or use a Gemini API key with billing enabled for higher limits."
+                )
             return f"Sorry, I hit an error talking to Gemini: {e}"
 
         if not response.candidates:

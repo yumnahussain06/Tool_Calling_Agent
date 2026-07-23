@@ -14,13 +14,10 @@ ALLOWED_YOUTUBE_DOMAINS = {
 
 
 def video_search_tool(query: str) -> str:
-    """Searches YouTube for a video based on a query and returns the URL of the top result.
+    """Finds a single YouTube video URL for a given search topic. Use this FIRST when a user asks to find a video.
 
     Args:
         query: The search term or topic (e.g., 'Python tool calling tutorial').
-
-        Finds a single YouTube video URL for a given search topic.
-         Use this FIRST when a user asks to find a video.
     """
     serpapi_key = os.getenv("SERPAPI_API_KEY")
     if not serpapi_key:
@@ -54,6 +51,9 @@ def video_search_tool(query: str) -> str:
 
 
 def _is_valid_youtube_url(video_url: str) -> bool:
+    """FIX: previously only checked `startswith('http')`, which let any
+    arbitrary URL be passed through to Gemini's file fetch. Now restricted
+    to known YouTube domains, matching the tool's documented contract."""
     try:
         parsed = urlparse(video_url)
     except Exception:
@@ -64,6 +64,10 @@ def _is_valid_youtube_url(video_url: str) -> bool:
 
 
 def _sanitize_filename(filename: str) -> str:
+    """FIX: previously only replaced spaces, which does not stop path
+    traversal (e.g. '../../etc/cron.d/evil'). This strips any directory
+    components and disallowed characters, keeping the file confined to
+    TRANSCRIPTS_DIR."""
     # Drop any directory parts (../, /, \) — keep only the base name.
     base = os.path.basename(filename.strip().replace(" ", "_"))
     # Allow only a safe character set.
@@ -91,7 +95,13 @@ def transcription_tool(video_url: str, filename: str = "transcript.txt") -> str:
         return f"ERROR: Invalid or non-YouTube URL provided: '{video_url}'"
 
     client = genai.Client(api_key=gemini_key)
-    prompt = "Provide a comprehensive and verbatim transcript of the spoken audio in this video, including section timestamps."
+    prompt = (
+        "Provide a comprehensive transcript of the spoken audio in this video, "
+        "including section timestamps. Always output the transcript in English: "
+        "if the spoken audio is already in English, transcribe it verbatim; "
+        "if it is in another language, translate it into English rather than "
+        "transcribing it in the original language."
+    )
 
     try:
         # Pass YouTube URL directly to Gemini Flash
@@ -108,8 +118,6 @@ def transcription_tool(video_url: str, filename: str = "transcript.txt") -> str:
         if not response.text:
             return "ERROR: Gemini processed the request but returned no transcription text."
 
-        # FIX: sanitize against path traversal and write into a dedicated,
-        # confined directory instead of the current working directory.
         safe_filename = _sanitize_filename(filename)
         os.makedirs(TRANSCRIPTS_DIR, exist_ok=True)
         save_path = os.path.join(TRANSCRIPTS_DIR, safe_filename)

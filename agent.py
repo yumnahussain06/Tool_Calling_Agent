@@ -29,7 +29,7 @@ def run_agent(prompt: str, chat_history: list = None, status_callback=None) -> s
     messages.append(types.Content(role="user", parts=[types.Part(text=prompt)]))
 
     # Guard counters...
-    MAX_TURNS = 6  # was 3 - too tight for search -> transcribe -> final-reply flows
+    MAX_TURNS = 6  
     turn_count = 0
 
     executed_calls = set()
@@ -37,14 +37,18 @@ def run_agent(prompt: str, chat_history: list = None, status_callback=None) -> s
     while turn_count < MAX_TURNS:
         turn_count += 1
 
-        response = client.models.generate_content(
-            model="gemini-3.6-flash",
-            contents=messages,
-            config=types.GenerateContentConfig(
-                tools=TOOLS_LIST,
-                temperature=0.2
+        try:
+            response = client.models.generate_content(
+                model="gemini-3.6-flash",
+                contents=messages,
+                config=types.GenerateContentConfig(
+                    tools=TOOLS_LIST,
+                    temperature=0.2
+                )
             )
-        )
+        except Exception as e:
+            print(f"[DEBUG] generate_content failed on turn {turn_count}: {repr(e)}")
+            return f"Sorry, I hit an error talking to Gemini: {e}"
 
         if not response.candidates:
             return "ERROR: Gemini returned no candidates (the response may have been blocked)."
@@ -96,6 +100,7 @@ def run_agent(prompt: str, chat_history: list = None, status_callback=None) -> s
                     )
                 )
         else:
+            # Model finished naturally
             return response.text or "Completed without text response."
 
     return "Safety Limit Reached: Stopped agent to prevent infinite loops and credit drain."

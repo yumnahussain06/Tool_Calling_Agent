@@ -118,6 +118,8 @@ def transcription_tool(video_url: str, filename: str = "transcript.txt") -> str:
         if not response.text:
             return "ERROR: Gemini processed the request but returned no transcription text."
 
+        # sanitize against path traversal and write into a dedicated,
+        # confined directory instead of the current working directory.
         safe_filename = _sanitize_filename(filename)
         os.makedirs(TRANSCRIPTS_DIR, exist_ok=True)
         save_path = os.path.join(TRANSCRIPTS_DIR, safe_filename)

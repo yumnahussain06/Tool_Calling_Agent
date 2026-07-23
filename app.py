@@ -24,6 +24,7 @@ if "messages" not in st.session_state:
 # ==========================================
 with st.sidebar:
     st.title("AI Video Agent")
+    st.caption("Build: 2026-07-23-debug-v1")  # TEMP: confirms which version is actually deployed
     st.markdown("This chatbot automates video searching, transcription, and local knowledge base storage.")
     
     st.markdown("---")
@@ -52,9 +53,6 @@ for i, message in enumerate(st.session_state.messages):
             filename = message["transcript"]["filename"]
             text = message["transcript"]["text"]
             with st.expander(f"Preview Saved Transcript (`{filename}`)", expanded=False):
-                # FIX: keys were based on filename alone, which collides if the
-                # same video/filename is transcribed more than once in a session.
-                # Including the message index guarantees uniqueness.
                 st.text_area("Transcript Output", text, height=200, key=f"hist_{i}_{filename}")
                 st.download_button(
                     label="Download File",
@@ -81,11 +79,32 @@ if prompt := st.chat_input("Ask me to search, transcribe, or save a YouTube vide
             if event_type == "started":
                 status_placeholder.info(f"Running tool: `{func_name}`...")
             elif event_type == "completed":
-                if func_name == "transcription_tool" and str(data).startswith("SUCCESS:"):
-                    _, filename, text = data.split(":", 2)
-                    transcript_data["filename"] = filename
-                    transcript_data["text"] = text
-                    status_placeholder.success(f" Saved transcript to `{filename}`")
+                print(f"[DEBUG] {func_name} completed -> {str(data)[:300]}")
+
+                if func_name == "transcription_tool":
+                    raw = str(data)
+                    if raw.startswith("SUCCESS:"):
+                        try:
+                            _, filename, text = raw.split(":", 2)
+                            transcript_data["filename"] = filename
+                            transcript_data["text"] = text
+                            status_placeholder.success(f" Saved transcript to `{filename}`")
+                        except ValueError:
+                            print(f"[DEBUG] Unexpected SUCCESS format, could not split: {raw[:300]}")
+                            transcript_data["filename"] = "transcript.txt"
+                            transcript_data["text"] = raw
+                            status_placeholder.warning(
+                                "Transcript saved, but filename could not be parsed. "
+                                "Download is still available below."
+                            )
+                    else:
+                        print(f"[DEBUG] transcription_tool result did not start with 'SUCCESS:': {raw[:300]}")
+                        transcript_data["filename"] = "transcript.txt"
+                        transcript_data["text"] = raw
+                        status_placeholder.warning(
+                            "Transcription finished in an unexpected format. "
+                            "Showing raw output below so nothing is lost."
+                        )
                 else:
                     status_placeholder.success(f" Completed `{func_name}` -> Found: `{data}`")
             elif event_type == "failed":

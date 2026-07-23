@@ -43,7 +43,10 @@ def run_agent(prompt: str, chat_history: list = None, status_callback=None) -> s
                 contents=messages,
                 config=types.GenerateContentConfig(
                     tools=TOOLS_LIST,
-                    temperature=0.2
+                    temperature=0.2,
+                    automatic_function_calling=types.AutomaticFunctionCallingConfig(
+                        disable=True
+                    )
                 )
             )
         except Exception as e:
@@ -67,7 +70,7 @@ def run_agent(prompt: str, chat_history: list = None, status_callback=None) -> s
                 func_name = call.name
                 func_args = call.args or {}
 
-                # Check for duplicate function calls (e.g., searching for "orange cat" twice)
+                # Check for duplicate function calls 
                 call_signature = f"{func_name}:{str(sorted(func_args.items()))}"
                 if call_signature in executed_calls:
                     print(f"Blocked duplicate tool call: {call_signature}")

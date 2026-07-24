@@ -1,116 +1,99 @@
 import os
 from google import genai
 from google.genai import types
-from tools import video_search_tool, transcription_tool, TOOLS_LIST
+from tools import video_search_tool, transcription_tool
 
-TOOL_MAP = {
-    "video_search_tool": video_search_tool,
-    "transcription_tool": transcription_tool
-}
+
+MAX_SUMMARY_CHARS = 4000  # keep the transcript sent for summarization reasonable
+
+
+def _summarize_transcript(client: "genai.Client", transcript_text: str, prior_context: str = "") -> str:
+    """Makes one plain (tool-free) Gemini call to summarize the transcript.
+    This step has no tools attached, so there's no AFC ambiguity here either -
+    it's a single, simple text-in/text-out call.
+
+    prior_context, if given, must only ever contain PAST SUMMARIES (never raw
+    transcript text) - see how it's built in run_agent below."""
+    context_block = f"For context, here is a summary of what was discussed earlier in this conversation:\n{prior_context}\n\n" if prior_context else ""
+    prompt = (
+        f"{context_block}"
+        "Summarize the following video transcript in 3-5 concise sentences, "
+        "in English, focusing on the main points:\n\n"
+        f"{transcript_text[:MAX_SUMMARY_CHARS]}"
+    )
+    try:
+        response = client.models.generate_content(
+            model="gemini-3.6-flash",
+            contents=prompt,
+        )
+        return response.text or "(Could not generate a summary.)"
+    except Exception as e:
+        print(f"[DEBUG] Summarization failed: {repr(e)}")
+        return "(Summary unavailable due to an error, but the full transcript was saved below.)"
+
 
 def run_agent(prompt: str, chat_history: list = None, status_callback=None) -> str:
+    query = (prompt or "").strip()
+    if not query:
+        return "Please tell me a topic, and I'll find, transcribe, and summarize a related YouTube video."
+
     gemini_key = os.getenv("GEMINI_API_KEY")
     if not gemini_key:
         return "ERROR: GEMINI_API_KEY is missing from environment variables."
 
-    client = genai.Client(api_key=gemini_key)
+    # --- STEP 1: Search YouTube. Every input is treated as a search topic. ---
+    if status_callback:
+        status_callback("started", "video_search_tool", {"query": query})
 
-    # 1. Initialize message list with previous conversation history
-    messages = []
+    video_url = video_search_tool(query=query)
+
+    if str(video_url).startswith("ERROR:"):
+        if status_callback:
+            status_callback("failed", "video_search_tool", video_url)
+        return f"I couldn't find a video for that topic: {video_url}"
+
+    if status_callback:
+        status_callback("completed", "video_search_tool", video_url)
+
+    # --- STEP 2: Transcribe the found video 
+    if status_callback:
+        status_callback("started", "transcription_tool", {"video_url": video_url})
+
+    tool_result = transcription_tool(video_url=video_url)
+
+    if str(tool_result).startswith("ERROR:"):
+        if status_callback:
+            status_callback("failed", "transcription_tool", tool_result)
+        return (
+            f"I found a video ({video_url}) but couldn't transcribe it: {tool_result}"
+        )
+
+    if status_callback:
+        status_callback("completed", "transcription_tool", tool_result)
+
+    try:
+        _, filename, transcript_text = tool_result.split(":", 2)
+    except ValueError:
+        # Defensive fallback in case the format is ever unexpected 
+        filename = "transcript.txt"
+        transcript_text = tool_result
+
+    prior_context = ""
     if chat_history:
-        for msg in chat_history:
-            role = "user" if msg["role"] == "user" else "model"
-            messages.append(types.Content(
-                role=role,
-                parts=[types.Part(text=msg["content"])]
-            ))
+        past_summaries = [
+            msg["content"] for msg in chat_history
+            if msg.get("role") == "assistant"
+        ]
+        if past_summaries:
+            prior_context = "\n---\n".join(past_summaries[-3:])  # last 3 replies is plenty
 
-    # 2. Append the current user input
-    messages.append(types.Content(role="user", parts=[types.Part(text=prompt)]))
+    # --- STEP 3: Summarize the transcript (plain LLM call, no tools). ---
+    client = genai.Client(api_key=gemini_key)
+    summary = _summarize_transcript(client, transcript_text, prior_context=prior_context)
 
-    # Guard counters...
-    MAX_TURNS = 6  
-    turn_count = 0
-
-    executed_calls = set()
-
-    while turn_count < MAX_TURNS:
-        turn_count += 1
-
-        try:
-            response = client.models.generate_content(
-                model="gemini-3.6-flash",
-                contents=messages,
-                config=types.GenerateContentConfig(
-                    tools=TOOLS_LIST,
-                    temperature=0.2,
-                    automatic_function_calling=types.AutomaticFunctionCallingConfig(
-                        disable=True
-                    )
-                )
-            )
-        except Exception as e:
-            print(f"[DEBUG] generate_content failed on turn {turn_count}: {repr(e)}")
-            error_str = str(e)
-            if "RESOURCE_EXHAUSTED" in error_str or "429" in error_str:
-                return (
-                    "I've hit the daily free-tier quota for the Gemini API "
-                    "(20 requests/day per model). Please try again later, "
-                    "or use a Gemini API key with billing enabled for higher limits."
-                )
-            return f"Sorry, I hit an error talking to Gemini: {e}"
-
-        if not response.candidates:
-            return "ERROR: Gemini returned no candidates (the response may have been blocked)."
-
-        if response.function_calls:
-            messages.append(response.candidates[0].content)
-
-            for call in response.function_calls:
-                func_name = call.name
-                func_args = call.args or {}
-
-                # Check for duplicate function calls 
-                call_signature = f"{func_name}:{str(sorted(func_args.items()))}"
-                if call_signature in executed_calls:
-                    print(f"Blocked duplicate tool call: {call_signature}")
-                    return "I already searched for this query with these parameters and couldn't process further. Stopping to save API usage."
-
-                executed_calls.add(call_signature)
-
-                if status_callback:
-                    status_callback("started", func_name, func_args)
-
-                # Execute tool
-                if func_name in TOOL_MAP:
-                    try:
-                        result = TOOL_MAP[func_name](**func_args)
-                    except Exception as e:
-                        result = f"ERROR: Tool '{func_name}' raised an exception -> {e}"
-                else:
-                    result = f"ERROR: Tool '{func_name}' not found."
-
-                if str(result).startswith("ERROR:"):
-                    if status_callback:
-                        status_callback("failed", func_name, result)
-                    return f"Stopped agent due to error: {result}"
-
-                if status_callback:
-                    status_callback("completed", func_name, result)
-
-                messages.append(
-                    types.Content(
-                        role="user",
-                        parts=[
-                            types.Part.from_function_response(
-                                name=func_name,
-                                response={"result": result}
-                            )
-                        ]
-                    )
-                )
-        else:
-            # Model finished naturally
-            return response.text or "Completed without text response."
-
-    return "Safety Limit Reached: Stopped agent to prevent infinite loops and credit drain."
+    # --- STEP 4: Build the final, strictly-formatted reply. ---
+    return (
+        f"**Video URL:** {video_url}\n\n"
+        f"**Summary:**\n{summary}\n\n"
+        f"_Full English transcript saved to `{filename}` (see download below)._"
+    )
